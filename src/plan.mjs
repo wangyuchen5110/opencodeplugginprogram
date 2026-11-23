@@ -8,32 +8,131 @@ function costOf(skill, description = skill.description) {
   return advertisedStepTokens(skill, description)
 }
 
-function firstSentenceEnd(value) {
-  const match = /[.!?。！？]/.exec(value)
-  return match ? match.index + 1 : -1
+// 文件后缀和缩写里的点不是句号：Next.js、README.md、e.g.、v1.2。
+const DOT_WORD = new Set([
+  "e", "g", "i", "eg", "ie", "etc", "vs", "mr", "mrs", "ms", "dr", "st", "jr", "sr",
+  "inc", "ltd", "co", "u", "s", "no",
+  "md", "js", "ts", "mjs", "cjs", "jsx", "tsx", "json", "jsonc", "html", "css", "xml",
+  "yml", "yaml", "toml", "sh", "py", "rb", "go", "rs", "txt", "csv", "pdf", "png",
+  "svg", "jpg", "jpeg", "gif", "webp",
+])
+
+function isAsciiLetter(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+/** 这个下标上的标点是不是句子结束。标识符内部的点返回 false。 */
+function isSentenceBoundary(value, index) {
+  const ch = value[index]
+  if (ch === "。" || ch === "！" || ch === "？") return true
+  if (ch === "!" || ch === "?") {
+    const next = value[index + 1]
+    return next === undefined || /\s/.test(next)
+  }
+  if (ch !== ".") return false
+  const next = value[index + 1]
+  if (next !== undefined && !/\s/.test(next)) return false
+  let start = index - 1
+  while (start >= 0 && isAsciiLetter(value.charCodeAt(start))) start--
+  const word = value.slice(start + 1, index).toLowerCase()
+  if (DOT_WORD.has(word)) return false
+  let k = index + 1
+  while (k < value.length && /\s/.test(value[k])) k++
+  // 下一句以小写字母开头，多半是 README.md files / e.g. the 这种续写，不是新句子。
+  if (k < value.length && /[a-z]/.test(value[k])) return false
+  return true
+}
+
+function splitSentences(value) {
+  const parts = []
+  let start = 0
+  for (let i = 0; i < value.length; i++) {
+    if (!isSentenceBoundary(value, i)) continue
+    const part = value.slice(start, i + 1).trim()
+    if (part) parts.push(part)
+    start = i + 1
+  }
+  const rest = value.slice(start).trim()
+  if (rest) parts.push(rest)
+  return parts
+}
+
+function tidyCut(text) {
+  return String(text ?? "")
+    .replace(/[\s,，;；、:：]+$/u, "")
+    .trim()
+}
+
+/** 在上限内找最后一个分句或词边界，避免把 check 切成 chec。 */
+function cutAtBoundary(value, limit) {
+  const slice = value.slice(0, limit)
+  let cut = -1
+  for (const mark of ["，", ",", "；", ";", "、", "\n", " ", "\t"]) {
+    const at = slice.lastIndexOf(mark)
+    if (at > cut) cut = at
+  }
+  if (cut >= limit * 0.5) return tidyCut(value.slice(0, cut))
+  const space = Math.max(slice.lastIndexOf(" "), slice.lastIndexOf("\n"), slice.lastIndexOf("\t"))
+  if (space > 0) return tidyCut(value.slice(0, space))
+  return tidyCut(slice)
+}
+
+/** 英文开头装不满时，把原文里还没出现的中文触发词补进剩下的空位。 */
+function retainCjkTail(value, packed, limit) {
+  const runs = []
+  const re = /[\u2e80-\u9fff\uac00-\ud7af]{2,12}/g
+  for (const match of value.matchAll(re)) {
+    const run = match[0]
+    if (packed.includes(run) || runs.includes(run)) continue
+    runs.push(run)
+  }
+  if (runs.length === 0 || /[\u2e80-\u9fff\uac00-\ud7af]/.test(packed)) return packed
+
+  const reserve = Math.min(36, limit)
+  let base = packed
+  if (base.length + 5 > limit) base = cutAtBoundary(packed, Math.max(1, limit - reserve))
+  const room = limit - base.length - 1
+  if (room < 4) return packed.length <= limit ? packed : cutAtBoundary(packed, limit)
+
+  let extra = ""
+  for (const run of runs) {
+    const next = extra ? `${extra}、${run}` : run
+    if (next.length > room) break
+    extra = next
+  }
+  if (!extra) return base
+  const joiner = /[\u2e80-\u9fff\uac00-\ud7af]/.test(extra) && !/[。！？.!?]$/.test(base) ? "。" : " "
+  return `${base}${joiner}${extra}`
 }
 
 /**
- * 目录里只需要路由用的第一句。第一句放得进上限就只留它；
- * 第一句本身超长时，再在分句标点处断开，最后才按字符硬切。
+ * 把描述收进上限，并尽量留下路由信息。
+ * 句号不算在标识符里（Next.js、README.md、e.g.）。
+ * 先按整句往里装；第一句太短时继续装后面的句子。装不下的句子再按分句或词边界截断。
  * 纯函数：相同输入永远得到相同输出。
  */
 export function trimDescription(text, limit = DEFAULT_DESC_TARGET) {
   const value = String(text ?? "").trim()
+  if (!Number.isFinite(limit) || limit <= 0) return value
   if (value.length <= limit) return value
-  const sentenceEnd = firstSentenceEnd(value)
-  if (sentenceEnd > 0 && sentenceEnd <= limit) return value.slice(0, sentenceEnd).trim()
-  const slice = value.slice(0, limit)
-  const cut = Math.max(
-    slice.lastIndexOf("，"),
-    slice.lastIndexOf(","),
-    slice.lastIndexOf("；"),
-    slice.lastIndexOf(";"),
-    slice.lastIndexOf("、"),
-    slice.lastIndexOf("\n"),
-  )
-  const trimmed = cut >= limit * 0.5 ? value.slice(0, cut).trim() : slice.trim()
-  return trimmed || slice.trim()
+
+  const sentences = splitSentences(value)
+  if (sentences.length === 0) return cutAtBoundary(value, limit)
+
+  let out = ""
+  for (const sentence of sentences) {
+    const candidate = out ? `${out} ${sentence}` : sentence
+    if (candidate.length <= limit) {
+      out = candidate
+      continue
+    }
+    if (!out) return retainCjkTail(value, cutAtBoundary(sentence, limit) || tidyCut(sentence.slice(0, limit)), limit)
+    const room = limit - out.length - 1
+    if (room < 20) return retainCjkTail(value, out, limit)
+    const clause = cutAtBoundary(sentence, room)
+    return retainCjkTail(value, clause ? `${out} ${clause}` : out, limit)
+  }
+  return retainCjkTail(value, out, limit)
 }
 
 /** 这条描述有多少已经被别的 skill 说过。1 = 触发词是别人的子集，0 = 完全独特。 */

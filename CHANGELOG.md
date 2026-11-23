@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.8
+
+- `plan` now preserves whole routing sentences, avoids treating file extensions and abbreviations as sentence boundaries, and retains Chinese trigger terms when an English description is shortened.
+- Fix the npm CLI mapping so `skills-doctor` is included in published installs.
+- Add standard repository, homepage, and issue metadata for npm consumers.
+- Tests: 78.
+
 ## 0.9.7
 
 - The audit talks in the chat. OpenCode 2 posts one synthetic notice per session (a timeline row, not a system-prompt aside). `/skills-doctor` posts the same notice. The tool, MCP server and 1.x command return that short briefing.

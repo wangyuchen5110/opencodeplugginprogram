@@ -1073,6 +1073,64 @@ test("plan: trimDescription 只留放得进上限的第一句", () => {
   assert.equal(cut.includes("tail"), false)
 })
 
+test("plan: trimDescription 不把文件名和缩写里的点当成句号", () => {
+  const next =
+    "Build, migrate, and deploy Next.js apps on Cloudflare Workers with vinext. Use when starting a Next.js project on Cloudflare, moving an existing app to Workers, or choosing between vinext and OpenNext."
+  const nextCut = trimDescription(next, 160)
+  assert.ok(nextCut.length <= 160)
+  assert.ok(nextCut.startsWith("Build, migrate, and deploy Next.js apps on Cloudflare Workers with vinext."))
+  assert.ok(nextCut.includes("Next.js"))
+  const readme =
+    "Keep README.md files up-to-date with automatic detection of outdated content and automated updates. Trigger: When user asks to update README, detect outdated content, or maintain documentation."
+  const readmeCut = trimDescription(readme, 120)
+  assert.ok(readmeCut.length <= 120)
+  assert.ok(readmeCut.startsWith("Keep README.md files up-to-date"))
+  assert.ok(readmeCut.includes("README.md"))
+  assert.equal(trimDescription("See e.g. the docs. Then stop reading the rest of this long note.", 30), "See e.g. the docs.")
+  assert.equal(trimDescription("版本 1.2 已发布。后面的句子不要留下，即使它还在上限里面继续写。", 20), "版本 1.2 已发布。")
+})
+
+test("plan: trimDescription 已经是中文的描述不再补重复触发词", () => {
+  const text =
+    "生成浏览器可直接展示、缩放和嵌入网页或文档的高质量静态 SVG 矢量图。用于用户明确要求 SVG、矢量图、网页配图或展示型架构图；支持业务、应用、系统、技术、部署、数据架构，以及流程、生命周期、状态、时序、ER、依赖、知识关系、对比、决策矩阵、SWOT、时间线、路线图和总结图。不用于 Draw.io 可编辑 XML、Mermaid 或照片插画。"
+  const cut = trimDescription(text, 160)
+  assert.ok(cut.length <= 160)
+  assert.equal((cut.match(/不用于/g) || []).length, 0)
+  assert.ok(cut.startsWith("生成浏览器可直接展示"))
+})
+
+test("plan: trimDescription 给英文开头补上还没出现的中文触发词", () => {
+  const text =
+    "Universal deep research agent team. 13-agent pipeline for rigorous academic research on any topic. " +
+    "A ".repeat(80) +
+    "Triggers: 研究、深度研究、文獻回顧、系統性回顧。"
+  const cut = trimDescription(text, 160)
+  assert.ok(cut.length <= 160)
+  assert.ok(cut.startsWith("Universal deep research agent team."))
+  assert.ok(cut.includes("研究"))
+  assert.ok(cut.includes("文獻回顧"))
+})
+
+test("plan: trimDescription 第一句太短时继续装进上限的后续句子", () => {
+  const text =
+    "Universal deep research agent team. 13-agent pipeline for rigorous academic research on any topic. Triggers on literature review, systematic review, and meta-analysis, plus a long tail that should not survive."
+  const cut = trimDescription(text, 160)
+  assert.ok(cut.length <= 160)
+  assert.ok(cut.startsWith("Universal deep research agent team. 13-agent pipeline for rigorous academic research on any topic."))
+  assert.equal(cut.includes("long tail"), false)
+})
+
+test("plan: trimDescription 超长第一句在词边界断开", () => {
+  const pipeline =
+    "Orchestrator for the full academic research pipeline: research -> write -> integrity check -> review -> revise -> re-review -> re-revise -> final integrity check -> finalize. Later text."
+  const cut = trimDescription(pipeline, 160)
+  assert.ok(cut.length <= 160)
+  assert.equal(cut.endsWith("chec"), false)
+  assert.equal(cut.includes("finalize"), false)
+  assert.equal(/\s$/.test(cut), false)
+  assert.ok(cut.startsWith("Orchestrator for the full academic research pipeline"))
+})
+
 test("CLI: plan --json 输出结构化方案", async () => {
   const project = tmpdir()
   fs.mkdirSync(path.join(project, ".git"))
