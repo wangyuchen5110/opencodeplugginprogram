@@ -1,4 +1,5 @@
 import { auditSkills, formatChat } from "./audit.mjs"
+import { routeSkills, formatRoute } from "./route.mjs"
 import { normalizeLang, detectLang } from "./i18n.mjs"
 
 export const PROTOCOL_VERSION = "2025-06-18"
@@ -29,6 +30,14 @@ export function toolDefinition() {
         global: {
           type: "boolean",
           description: "Include global skill directories such as ~/.config/opencode and ~/.claude (default true)",
+        },
+        task: {
+          type: "string",
+          description: "Current request. Skills it does not need are listed as isolated for the following steps. Nothing is written.",
+        },
+        maxSkills: {
+          type: "number",
+          description: "Manual cap on how many skills stay for this request. Omit to use the automatic cap (one seat per specific term, at most 8).",
         },
       },
       additionalProperties: false,
@@ -86,7 +95,15 @@ export async function handleMessage(message, { version = "0.0.0" } = {}) {
         const lang = normalizeLang(args.lang) ?? detectLang()
 
         const audit = auditSkills({ cwd: directory, budget, lang, includeGlobal: args.global !== false })
-        return ok(id, { content: [{ type: "text", text: formatChat(audit) }] })
+        const task = typeof args.task === "string" ? args.task.trim() : ""
+        const maxSkills =
+          typeof args.maxSkills === "number" && args.maxSkills > 0
+            ? args.maxSkills
+            : args.maxSkills === "off" || args.maxSkills === "auto" || args.maxSkills === "ask"
+              ? args.maxSkills
+              : (audit.config.maxSkills ?? "auto")
+        const text = task ? formatRoute(routeSkills(audit.skills, task, { budget: audit.budget, maxSkills }), lang) : formatChat(audit)
+        return ok(id, { content: [{ type: "text", text }] })
       }
 
       default:

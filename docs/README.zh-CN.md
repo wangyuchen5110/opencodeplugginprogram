@@ -53,7 +53,7 @@ OpenCode skill 的**本地检测器 + 更新器 + 修复器**，并附带 **Open
 | **规划** | 精确 token 节省：精简描述 / 隐藏 skill，按 N 步折算 |
 | **成本** | CLI 0 token；有问题时每个会话在对话里发一条通知 |
 | **要求** | Node ≥ 20，零运行时依赖 |
-| **质量** | 63 个测试，ubuntu/macos/windows × Node 20/22/24 CI |
+| **质量** | 90 个测试，ubuntu/macos/windows × Node 20/22/24 CI |
 
 ## 隐私：纯本地运行，不收集数据
 
@@ -61,8 +61,8 @@ OpenCode skill 的**本地检测器 + 更新器 + 修复器**，并附带 **Open
 
 | | |
 |---|---|
-| **会读** | 只读 skill 定义（`SKILL.md` 及其引用的 `references/`、`scripts/`、`assets/` 文件）、agent 配置（`opencode.json(c)`、`.skills-doctor.json`、DSH patch、MCP 配置）和它自己的 lockfile |
-| **不会读** | 对话历史、会话记录、源代码、文档、凭据、API key、环境变量里的密钥 |
+| **会读** | skill 定义、agent 配置和 lockfile；插件还会在内存中读取当前用户请求以选择 skill，并可能查看会话消息以找到最新请求。只含一个数字、`all` 或 `全部` 的下一条，会当成上一次「留几个」的回答 |
+| **不会扫描** | 源代码、文档、凭据、API key、环境变量里的密钥 |
 | **不会上传** | 任何东西：没有服务端组件，除下面两个可选联网外没有任何远端地址 |
 | **联网** | 只在你主动触发时发生：`update` 抓取**你自己配置**的 HTTP catalog；`upgrade` / 每日更新检查只读 npm registry 的最新版本号（缓存 24h，可用 `"checkUpdates": "off"`、`SKILLS_DOCTOR_UPDATE_CHECK=0` 或 `--no-update-check` 关闭） |
 | **会写** | 只写你要求的内容：`.skills-doctor-archive/`、`.skills-doctor.json`、lockfile，以及 `install` 生成的插件/MCP/skill 条目 |
@@ -156,6 +156,25 @@ skills-doctor plan --json
 - **推荐方案**：先精简再隐藏，不重复计算，并按 `--steps`（默认 100）折算总节省。
 
 超预算时 `check` 会打印一行提示。具体方案看 `plan`。
+
+### `route`（这次请求留哪些，留几个）
+
+```powershell
+skills-doctor route --task "prepare the kubernetes rollout"
+skills-doctor route --task "prepare the kubernetes rollout" --max-skills 4
+```
+
+先按特征词打分。对得上的 skill 再按条数封顶：
+
+1. 一个词只出现在一个 skill 里，或最多出现在 15% 的 skill 里，就算特征词。
+2. `auto`（`route`、插件和 MCP 的默认）给每个特征词一个名额，最多 8 个。覆盖率相同就比谁命中的特征词多，再按 id 排序。
+3. 请求里没有这种词、但仍有超过 8 个 skill 靠共有的词对上时，留下最强的 8 个。
+4. `@id` 一定留下。名额会放大到装下每一个点名。
+5. 没有特征词的请求（比如「你好」）不封顶，并把上一轮隔离的 skill 恢复。
+
+`--max-skills 4` 直接留 4 个，不再问。`--max-skills ask` 只给出建议，你回复之前不按条数隔离。`--max-skills off` 全部留下。终端里直接回车接受建议，回一个数字就改上限，回 `all` 全部留下。`--no-ask`、`--json` 和 CI 不问。
+
+插件在内存里做同样的决定。下一条如果只是数字、`all` 或 `全部`，就按这个上限重跑上一句；其它内容是新请求。不改 `SKILL.md`。
 
 ### `scan`
 
@@ -484,7 +503,7 @@ npx -y opencode-skills-doctor install --client kimi
 | `long-description` | warn | description > 240 字符（每个模型步骤都占上下文） |
 | `large-body` | warn | 正文 > 4000 tokens（调用时整段进上下文） |
 | `token-budget` | warn/error | 模型每步要看的描述总量超过预算（默认 1200） |
-| `too-many-skills` | warn/error | 展示给模型的 skill 超过 60 / 100 个 |
+| `too-many-skills` | warn/error | 展示给模型的 skill 超过 60 / 100 个；`maxSkills` 是数字时，改为超过该数字 / 该数字的 2 倍 |
 | `invalid-id` | info | 不符合 kebab-case 规范 |
 | `hidden-skill` | info | 被 `opencode/autoinvoke: false` 或 `disable-model-invocation: true` 隐藏 |
 | `stale-skill` | info | `--stale-days` 指定的天数内没更新 |

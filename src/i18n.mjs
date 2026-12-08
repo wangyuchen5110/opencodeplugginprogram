@@ -8,6 +8,7 @@ const dict = {
 Usage:
   skills-doctor check  [options]   check sources, conflicts and context budget (default)
   skills-doctor plan   [options]   estimate how many tokens you can save, and how
+  skills-doctor route  [options]   keep skills this task needs; isolate the rest for the following steps
   skills-doctor scan   [options]   list every skill with its source and precedence
   skills-doctor fix    [options]   archive shadowed definitions (safe structural fixes)
   skills-doctor update [options]   compare and download skills from HTTP catalogs
@@ -22,6 +23,9 @@ Options:
   --budget <n>         tokens allowed for advertised descriptions (default 1200)
   --desc-target <n>    plan: target description length in chars (default 160)
   --steps <n>          plan: project savings over n model steps (default 100)
+  --task <text>        route: the request to match against skill descriptions
+  --max-skills <n>     route: keep at most n skills (auto | ask | off | a number 1-999)
+  --no-ask             route: apply the cap without asking on a terminal
   --stale-days <n>     report skills not updated in n days (default: off)
   --strict             exit non-zero on warnings too
   --json               print JSON
@@ -82,6 +86,20 @@ Exit codes: 0 ok; 1 errors (and warnings with --strict); 2 bad arguments or runt
     "plan.session": "  over {steps} steps that saves ~{tokens} tokens",
     "plan.more": "    …and {count} more",
     "plan.next": "Next: hide with `skills-doctor fix --hide <ids>`, or trim descriptions and keep discoverability.",
+    "route.title": "skills-doctor route",
+    "route.noSignal": "  no distinctive words in the task; every advertised skill stays for now",
+    "route.summary": "  keep {keep}, isolate {isolate}  ·  ~{before} → ~{after} tokens/step (saves ~{saved} on each following step)",
+    "route.cap": "  cap: {mode} {cap} of {matched}  ·  {basis}  ·  {terms}",
+    "route.question": "  {matched} skills match. Kept {kept} (one seat per {terms}). Reply with a number from 1 to {matched}, or all.",
+    "route.questionBroad": "  {matched} skills match on shared words. Kept the {kept} strongest. Reply with a number from 1 to {matched}, or all.",
+    "route.questionPending": "  {matched} skills match. Suggested cap is {cap} ({terms}). Reply with a number, or all, before any are dropped for count.",
+    "route.prompt": "{matched} match. Suggested cap {cap} ({terms}). How many should stay? [{cap}] ",
+    "route.keepTitle": "  keep",
+    "route.isolateTitle": "  isolate",
+    "route.keepItem": "    - {id}  {score}%  {terms}",
+    "route.isolateItem": "    - {id}  (−{tokens})",
+    "route.more": "    …{count} more",
+    "route.next": "  Isolated skills are out of the following steps. Name one with @id to load it. Nothing was written.",
 
     "scan.title": "skills-doctor {version} — scan",
     "scan.workdir": "  working dir: {dir}",
@@ -201,7 +219,7 @@ Exit codes: 0 ok; 1 errors (and warnings with --strict); 2 bad arguments or runt
     "lint.tokenBudget": "Advertised skill descriptions cost about {tokens} tokens per model step, over the {budget} budget",
     "lint.tokenBudgetError":
       "Advertised skill descriptions cost about {tokens} tokens per model step, over 2x the {budget} budget",
-    "lint.tooManySkills": "{count} skills are advertised to the model (recommended ≤ 60)",
+    "lint.tooManySkills": "{count} skills are advertised to the model (recommended ≤ {limit})",
     "lint.invalidFrontmatter": '"{id}" has malformed frontmatter: {detail}',
     "lint.frontmatterUnclosed": "missing closing ---",
     "lint.frontmatterTypes": "name/description/metadata have wrong types",
@@ -237,6 +255,7 @@ Exit codes: 0 ok; 1 errors (and warnings with --strict); 2 bad arguments or runt
 用法:
   skills-doctor check  [选项]   检查来源、冲突与上下文预算（默认命令）
   skills-doctor plan   [选项]   估算能省多少 token、怎么省
+  skills-doctor route  [选项]   留下这次任务用得上的 skill，其余从后续步骤里隔离
   skills-doctor scan   [选项]   列出所有 skill 及其来源/优先级
   skills-doctor fix    [选项]   归档被遮蔽的定义（安全的结构性修复）
   skills-doctor update [选项]   对比并拉取 HTTP catalog 里的 skill
@@ -251,6 +270,9 @@ Exit codes: 0 ok; 1 errors (and warnings with --strict); 2 bad arguments or runt
   --budget <n>        模型每步可看的 description token 预算（默认 1200）
   --desc-target <n>   plan: description 目标字符数（默认 160）
   --steps <n>         plan: 按 n 个模型步骤折算节省量（默认 100）
+  --task <text>       route: 用来和 skill 描述对齐的这次请求
+  --max-skills <n>    route: 最多留下几个 skill（auto | ask | off | 1-999 的数字）
+  --no-ask            route: 在终端里直接按上限裁，不再询问
   --stale-days <n>    超过 n 天未更新的 skill 给出提示（默认关闭）
   --strict            有 warning 也返回非 0
   --json              输出 JSON
@@ -311,6 +333,20 @@ Exit codes: 0 ok; 1 errors (and warnings with --strict); 2 bad arguments or runt
     "plan.session": "  按 {steps} 步计算，共省约 {tokens} tokens",
     "plan.more": "    …还有 {count} 个",
     "plan.next": "下一步：用 `skills-doctor fix --hide <ids>` 隐藏，或精简 description 保留可发现性。",
+    "route.title": "skills-doctor route",
+    "route.noSignal": "  这次请求没有可分辨的特征词，已注入的 skill 先都留着",
+    "route.summary": "  留下 {keep}，隔离 {isolate}  ·  每步约 {before} → {after} token（后面每一步省约 {saved}）",
+    "route.cap": "  上限: {mode}，{matched} 里留 {cap}  ·  {basis}  ·  {terms}",
+    "route.question": "  对得上 {matched} 个。留下 {kept} 个（{terms} 各一个名额）。回复一个 1 到 {matched} 的数字，或 all。",
+    "route.questionBroad": "  有 {matched} 个 skill 靠共有的词对上了。留下最强的 {kept} 个。回复一个 1 到 {matched} 的数字，或 all。",
+    "route.questionPending": "  对得上 {matched} 个。建议上限 {cap}（{terms}）。回复数字或 all 之后才按条数隔离。",
+    "route.prompt": "对得上 {matched} 个。建议留下 {cap} 个（{terms}）。留几个？[{cap}] ",
+    "route.keepTitle": "  留下",
+    "route.isolateTitle": "  隔离",
+    "route.keepItem": "    - {id}  {score}%  {terms}",
+    "route.isolateItem": "    - {id}  （−{tokens}）",
+    "route.more": "    …还有 {count} 条",
+    "route.next": "  被隔离的 skill 不会出现在后面的步骤里。用 @id 仍可加载。没有写任何文件。",
 
     "scan.title": "skills-doctor {version} — scan",
     "scan.workdir": "  工作目录: {dir}",
@@ -423,7 +459,7 @@ Exit codes: 0 ok; 1 errors (and warnings with --strict); 2 bad arguments or runt
     "lint.staleSkill": '"{id}" 已经 {days} 天没有更新',
     "lint.tokenBudget": "模型每步要看到的 skill 描述约 {tokens} tokens，超过预算 {budget}",
     "lint.tokenBudgetError": "模型每步要看到的 skill 描述约 {tokens} tokens，超过预算 {budget} 的 2 倍",
-    "lint.tooManySkills": "有 {count} 个 skill 会展示给模型（建议 ≤ 60）",
+    "lint.tooManySkills": "有 {count} 个 skill 会展示给模型（建议 ≤ {limit}）",
     "lint.invalidFrontmatter": '"{id}" 的 frontmatter 格式有问题：{detail}',
     "lint.frontmatterUnclosed": "缺少闭合的 ---",
     "lint.frontmatterTypes": "name/description/metadata 类型不对",

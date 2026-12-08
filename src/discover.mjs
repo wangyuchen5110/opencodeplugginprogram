@@ -277,6 +277,28 @@ function isSkippable(name) {
   return name.startsWith(".") || SKIP_DIRS.has(name)
 }
 
+const RESOURCE_DIRS = new Set(["references", "scripts", "assets", "templates", "examples"])
+
+/**
+ * 规范文件名是 SKILL.md。Windows 和默认 macOS 不区分大小写，agent 用 `SKILL.md` 打开时
+ * 磁盘上的 `skill.md` 一样能读到；Linux 上两者是不同文件，小写的不会被加载。
+ */
+export function isSkillMarkdownName(name, platform = process.platform) {
+  if (name === "SKILL.md") return true
+  if (platform === "linux") return false
+  return typeof name === "string" && name.toLowerCase() === "skill.md"
+}
+
+function isResourceDir(name) {
+  if (RESOURCE_DIRS.has(name)) return true
+  if (process.platform === "linux") return false
+  return RESOURCE_DIRS.has(String(name).toLowerCase())
+}
+
+function readEntries(dir) {
+  return safeReaddir(dir).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
 /** 跟随符号链接判断实际类型；坏链接返回 "broken"。 */
 function direntKind(fullPath, entry) {
   if (entry.isSymbolicLink()) {
@@ -305,15 +327,24 @@ function walkForSkillMd(dir, source, out, depth, seen) {
   if (seen.has(real)) return
   seen.add(real)
 
-  for (const entry of safeReaddir(dir)) {
-    if (isSkippable(entry.name)) continue
+  const entries = readEntries(dir).filter((entry) => !isSkippable(entry.name))
+  const skillFiles = entries.filter((entry) => {
+    if (!isSkillMarkdownName(entry.name)) return false
+    return direntKind(path.join(dir, entry.name), entry) === "file"
+  })
+  if (skillFiles.length) {
+    const chosen = skillFiles.find((entry) => entry.name === "SKILL.md") ?? skillFiles[0]
+    out.push(buildSkill({ id: path.basename(dir), file: path.join(dir, chosen.name), source, form: "dir" }))
+  }
+
+  for (const entry of entries) {
+    if (isSkillMarkdownName(entry.name)) continue
     const full = path.join(dir, entry.name)
-    const kind = direntKind(full, entry)
-    if (kind === "dir") {
-      walkForSkillMd(full, source, out, depth + 1, seen)
-    } else if (kind === "file" && entry.name === "SKILL.md") {
-      out.push(buildSkill({ id: path.basename(dir), file: full, source, form: "dir" }))
-    }
+    if (direntKind(full, entry) !== "dir") continue
+    // 这条目录自己已经是 skill 时，references/scripts 等里面的示例 SKILL.md 不是另一条 skill。
+    // 目录本身没有 SKILL.md（只是分组）时仍然往下走，所以分组名碰巧叫 references 也不会被吞掉。
+    if (skillFiles.length && isResourceDir(entry.name)) continue
+    walkForSkillMd(full, source, out, depth + 1, seen)
   }
 }
 
@@ -379,7 +410,7 @@ export function scanSource(source) {
   if (!stat.isDirectory()) return { source, skills: [], exists: false }
 
   const skills = []
-  for (const entry of safeReaddir(source.dir)) {
+  for (const entry of readEntries(source.dir)) {
     if (isSkippable(entry.name)) continue
     const full = path.join(source.dir, entry.name)
     const kind = direntKind(full, entry)

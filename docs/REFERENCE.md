@@ -17,7 +17,7 @@ Local scanner, linter, fixer, updater and **OpenCode plugin** for agent skills �
 | **Plan** | exact token savings: trim descriptions and/or hide skills, projected over N steps |
 | **Cost** | CLI: 0 tokens. Plugin: ~191 tokens/step for the tool definition, plus a one-time warning per session |
 | **Requirements** | Node ≥ 20, zero runtime dependencies |
-| **Quality** | 73 tests, CI on ubuntu/macos/windows × Node 20/22/24 |
+| **Quality** | 90 tests, CI on ubuntu/macos/windows × Node 20/22/24 |
 
 ## Why
 
@@ -107,6 +107,30 @@ It answers "how much can I cut, exactly?":
 
 `check` prints a one-line pointer when you are over budget. `plan` is the breakdown.
 
+### `route` (which skills does this request actually need, and how many?)
+
+```powershell
+skills-doctor route --task "prepare the kubernetes rollout"
+skills-doctor route --task "prepare the kubernetes rollout" --max-skills 4
+skills-doctor route --task "prepare the kubernetes rollout" --max-skills ask --json
+```
+
+One pass scores every advertised skill against the request. A skill matches when its distinctive words cover the request, or the request names it (`@id`).
+
+The count cap then decides how many matches stay:
+
+1. A term is specific when it appears in one skill, or in at most 15% of the advertised skills.
+2. `auto` (the default) keeps one skill per specific term in the request, and never more than 8. Ties break by coverage, then by how many specific terms hit, then by skill id.
+3. When the request has no specific term and more than 8 skills still match on shared words, the 8 strongest stay.
+4. `@id` always stays. The cap grows to fit every name you wrote.
+5. A request with no distinctive words, such as "hi", does not cap anything and restores skills isolated earlier.
+
+`--max-skills 4` uses 4 and does not ask. `--max-skills ask` prints the suggestion and drops nothing for count until you answer. `--max-skills off` keeps every match. On a terminal, Enter accepts the suggestion, a bare number replaces it, and `all` keeps every match. `--no-ask`, `--json` and CI skip the prompt.
+
+The plugin does the same in memory. A later message that is only a number, `all` or `全部` answers the open question and scores the previous request again. Anything else is a new request. Isolated skills drop out of `available_skills`. `@id` still loads one. Nothing is written.
+
+OpenCode applies the same decision on the next skill-list build. It does not edit `SKILL.md`.
+
 ### `scan`
 
 Lists every skill with its source, precedence, whether the model can see it, and token cost.
@@ -193,6 +217,7 @@ Optional `.skills-doctor.json` in the working directory (or pass `--config <file
 ```json
 {
   "budget": 1200,
+  "maxSkills": "auto",
   "staleDays": 180,
   "lang": "en",
   "checkUpdates": "notify",
@@ -201,7 +226,7 @@ Optional `.skills-doctor.json` in the working directory (or pass `--config <file
 }
 ```
 
-`rules` accepts `off`, `info`, `warn` or `error`; `ignore` drops findings that only involve those IDs; `checkUpdates` is `notify` / `open` / `off`. CLI flags override the file.
+`rules` accepts `off`, `info`, `warn` or `error`; `ignore` drops findings that only involve those IDs; `checkUpdates` is `notify` / `open` / `off`. `maxSkills` is a number from 1 to 999, or `"auto"`, `"ask"` or `"off"`. A number also makes `too-many-skills` warn above that count and fail above twice that count. CLI flags override the file.
 
 ## OpenCode plugin
 
@@ -434,7 +459,7 @@ It merges `skills-doctor` into `~/.kimi-code/mcp.json` (or `$KIMI_CODE_HOME/mcp.
 | `long-description` | warn | Description > 240 chars (paid on every model step) |
 | `large-body` | warn | Body > 4000 tokens (pasted into context when invoked) |
 | `token-budget` | warn/error | Total advertised description tokens exceed the budget (default 1200) |
-| `too-many-skills` | warn/error | More than 60 / 100 skills are advertised |
+| `too-many-skills` | warn/error | More than 60 / 100 skills are advertised, or more than `maxSkills` / twice that when it is a number |
 | `invalid-id` | info | ID is not kebab-case |
 | `hidden-skill` | info | Hidden via `opencode/autoinvoke: false` or `disable-model-invocation: true` |
 | `stale-skill` | info | Not updated within `--stale-days` |
@@ -502,7 +527,8 @@ See [SECURITY.md](../SECURITY.md) for the full threat model, hardening checklist
 - `fix` defaults to **project-only**; pass `--all` to touch global sources. Archived files go to `.skills-doctor-archive/<timestamp>/` (reversible; originals are moved, not deleted).
 - `fix` only touches **shadowed** definitions. It never edits the effective skill and never rewrites descriptions or bodies.
 - `fix --hide` only adds `metadata.opencode/autoinvoke: false`; the skill stays loadable with `@id`.
-- Shadowing follows OpenCode's precedence: later registration wins; on a tie, the `SKILL.md` directory form wins. If the runtime disagrees, trust the runtime.
+- Shadowing follows OpenCode's precedence: later registration wins; on a tie, the `SKILL.md` directory form wins, then the lexicographically smaller path. If the runtime disagrees, trust the runtime.
+- A `SKILL.md` inside `references/`, `scripts/`, `assets/`, `templates/` or `examples/` of a skill is an example, not another skill. A folder that only groups skills is still scanned. On Windows and macOS, `skill.md` counts; on Linux only `SKILL.md` does.
 - This is **not** a security sandbox: it audits configuration and files, it does not constrain what the agent can do.
 
 **Measurement**
@@ -543,7 +569,7 @@ Executing code is free, but the tool definition is part of the model's context. 
 ## Development and contributing
 
 ```powershell
-npm test          # 73 tests (node test/doctor.test.mjs)
+npm test          # 90 tests (node test/doctor.test.mjs)
 npm run bench     # lint timing for 100/500/1000 skills
 ```
 

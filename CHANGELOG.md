@@ -1,11 +1,45 @@
 # Changelog
 
+## 0.9.12
+
+- `route` caps how many skills a request keeps. `auto` (the default for `route`, the plugin and MCP) gives one seat to each catalog-specific term in the request, and never more than 8. A request whose words are shared by many skills keeps the 8 strongest. `@id` always stays, even when that is more than the cap.
+- `--max-skills <n>` sets the cap and does not ask. `--max-skills ask` reports the suggested cap and waits. `--max-skills off` leaves every match. On a terminal, a cap that drops skills asks once; Enter accepts it, a number replaces it, `all` keeps every match. `--json`, CI and `--no-ask` do not prompt.
+- The OpenCode plugin applies the same cap in memory. A later message that is only a number, `all` or `全部` answers the previous question and routes that same request again. Any other message is a new request.
+- `.skills-doctor.json` accepts `maxSkills` as a number, `"auto"`, `"ask"` or `"off"`. A number also replaces the static 60/100 `too-many-skills` thresholds with that number and twice that number.
+- Description trimming still keeps file extensions, abbreviations, short follow-up sentences and Chinese trigger terms, and `plan` still scores redundancy with the inverted index.
+- Tests: 98.
+
+## 0.9.11
+
+- Near-duplicate ranking compares skill ids in code-point order. ASCII ids keep the same order. Once 15 pairs are recorded, a group pair with a lower overlap is not expanded. On 800 skewed descriptions, lint drops from about 170 ms to about 9 ms. The reported pairs are unchanged. Uniform `npm run bench` lint stays about 7–12 ms.
+- `route` reuses the prepared name list while the catalog is unchanged. A request shorter than 6 characters and without `@` does not scan names. Thirty routes over 1,000 diverse skills drop from about 90 ms to about 60 ms. That line still keeps 8747 skills.
+- `@id` routing now matches the whole skill name, so `@deploy-preview` does not also load `deploy`.
+- A new request without distinctive words restores skills isolated by an earlier request. Repeated requests are re-evaluated when the skill catalog changes.
+- Privacy documentation now discloses that plugin routing inspects the current request in memory.
+- Tests: 90.
+
+## 0.9.10
+
+- `plan` scores how redundant a description is with one inverted index. Trigger sets that are identical are marked fully redundant without a pairwise scan. On 1,000 skills with diverse descriptions (`npm run bench`, the diverse line) that drops plan from about 740 ms to about 20 ms. On the uniform benchmark it drops from about 330 ms to about 8 ms.
+- `route` builds the catalog index once and reuses it while the advertised skills stay the same. A request with no distinctive words does not build that index. Name checks scan the text directly instead of compiling a regular expression per skill. Thirty routes over 1,000 diverse skills drop from about 470 ms to about 90 ms. Thirty routes with no distinctive words drop from about 260 ms to about 16 ms.
+- Near-duplicate counting accumulates shared words in a flat array. The pairs it reports are unchanged.
+- Tests: 89.
+
+## 0.9.9
+
+- `route` scores the current request against advertised skills with an inverted index and IDF. Skills the request does not need are isolated from the following steps. `@id` still loads one. A request with no distinctive words isolates nothing.
+- The decision is redone on the next request. The OpenCode plugin applies it in memory (`autoinvoke`) and strips matching `<available_skills>` blocks. It does not edit `SKILL.md`.
+- Tests: 86.
+
 ## 0.9.8
 
-- `plan` now preserves whole routing sentences, avoids treating file extensions and abbreviations as sentence boundaries, and retains Chinese trigger terms when an English description is shortened.
-- Fix the npm CLI mapping so `skills-doctor` is included in published installs.
-- Add standard repository, homepage, and issue metadata for npm consumers.
-- Tests: 78.
+- Near-duplicate check no longer drops a short trigger that is contained in a much longer one. The old size-ratio cutoff treated that as impossible; containment does not depend on it.
+- Identical descriptions are grouped before comparison, and only pairs that share distinctive words are scored. On the uniform benchmark (`npm run bench`, 1,000 skills) lint goes from about 348 ms to about 10 ms.
+- Chinese boilerplate ("使用这个技能…") is ignored as a phrase. CJK punctuation no longer glues two descriptions together.
+- Broken-reference now sees markdown links with a title, Windows backslashes, and ignores sample paths inside fenced code blocks. A reference that climbs out of the skill directory is judged with `path.relative`.
+- A `SKILL.md` inside `references/`, `scripts/`, `assets/`, `templates/` or `examples/` of an existing skill is not a second skill. On Windows and macOS, `skill.md` is scanned too.
+- Empty bodies are not reported as duplicate content. Duplicate bodies are no longer silently capped at 10 groups. Same-id ties resolve by path, so the winner does not depend on directory order.
+- Tests: 82.
 
 ## 0.9.7
 

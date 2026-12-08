@@ -6,14 +6,14 @@ import path from "node:path"
 import http from "node:http"
 import { fileURLToPath } from "node:url"
 
-import { parseFrontmatter, estimateTokens, displayWidth } from "../src/parse.mjs"
-import { discoverSources, scanAll, stripJsonc, findProjectRoot, pathChain } from "../src/discover.mjs"
-import { lint, resolveWinners, summarize } from "../src/lint.mjs"
+import { parseFrontmatter, estimateTokens, displayWidth, distinctiveTokenSet } from "../src/parse.mjs"
+import { discoverSources, scanAll, stripJsonc, findProjectRoot, pathChain, isSkillMarkdownName } from "../src/discover.mjs"
+import { lint, resolveWinners, summarize, pairOverlap } from "../src/lint.mjs"
 import { updateCatalogs, validateCatalogEntry } from "../src/catalog.mjs"
 import { planFixes, applyFixes, hideSkills } from "../src/fix.mjs"
 import { auditSkills, formatMarkdown, formatChat } from "../src/audit.mjs"
 import { decideFail, renderSummary } from "../scripts/action-summary.mjs"
-import { extractReferences } from "../src/refs.mjs"
+import { extractReferences, localSkillReferences, referenceInsideSkill } from "../src/refs.mjs"
 import { handleMessage, toolDefinition, startMcpServer, PROTOCOL_VERSION } from "../src/mcp.mjs"
 import { installOpenCode, uninstallOpenCode } from "../src/install.mjs"
 import { installDsh, uninstallDsh } from "../src/dsh.mjs"
@@ -22,6 +22,17 @@ import { budgetWarning, resetWarningState } from "../src/warning.mjs"
 import { postChatNotice, resetChatNotices, chatNoticeVisible } from "../src/notify.mjs"
 import { compareVersions, resolveMode, checkForUpdate, upgradeCommand } from "../src/self-update.mjs"
 import { planBudget, trimDescription } from "../src/plan.mjs"
+import {
+  routeSkills,
+  createSkillGate,
+  stripAvailableSkills,
+  applySkillGate,
+  lastUserText,
+  stripMessageSkills,
+  parseLimitReply,
+  formatLimitQuestion,
+  AUTO_SKILL_CAP,
+} from "../src/route.mjs"
 import { readAsarVersion, detectDesktop } from "../src/desktop.mjs"
 import { normalizeLang, translator } from "../src/i18n.mjs"
 import { main } from "../src/cli.mjs"
@@ -61,6 +72,21 @@ function write(file, content) {
 
 function skill(dir, id, frontmatter = "description: test skill", body = "body") {
   write(path.join(dir, id, "SKILL.md"), `---\n${frontmatter}\n---\n${body}\n`)
+}
+
+function fakeSkill(id, description, stepTokens = 40) {
+  return {
+    id,
+    form: "dir",
+    file: `/skills/${id}/SKILL.md`,
+    source: { dir: "/skills", order: 1 },
+    order: 1,
+    displayName: id,
+    description,
+    hidden: false,
+    advertised: true,
+    stepTokens,
+  }
 }
 
 test("frontmatter: 基本字段、含冒号的值、嵌套 metadata", () => {
@@ -1415,6 +1441,612 @@ test("lint: 描述近似检测在大小排序后仍命中，且小集合提前�
   const near = findings.find((f) => f.rule === "near-duplicate-description")
   assert.ok(near, "expected a near-duplicate finding")
   assert.ok(/long-a|long-b/.test(near.message))
+})
+
+test("lint: 短触发词被长描述包含时仍算近似", () => {
+  const project = tmpdir()
+  const head = "prepare kubernetes rollout manifests"
+  const tail = "for the staging cluster then wait until healthy pods pass every extra readiness check"
+  const short = head
+  const long = `${head} ${tail}`
+  const shortSet = distinctiveTokenSet(short)
+  const longSet = distinctiveTokenSet(long)
+  assert.ok(shortSet.size >= 3)
+  assert.ok(shortSet.size / longSet.size < 0.5, "fixture must sit below the old size-ratio cutoff")
+
+  skill(path.join(project, ".opencode", "skills"), "rollout-short", `description: ${short}`)
+  skill(path.join(project, ".opencode", "skills"), "rollout-long", `description: ${long}`)
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  const near = lint(found.skills, { budget: 1200 }).find((f) => f.rule === "near-duplicate-description")
+  assert.ok(near, "a fully contained short trigger is a near duplicate")
+  assert.match(near.message, /rollout-short/)
+  assert.match(near.message, /rollout-long/)
+})
+
+test("lint: 中文套话相同但事情不同，不算近似", () => {
+  const project = tmpdir()
+  const prefix = "请使用这个技能当用户想要"
+  skill(path.join(project, ".opencode", "skills"), "meet", `description: ${prefix}整理会议纪要`)
+  skill(path.join(project, ".opencode", "skills"), "ship", `description: ${prefix}部署后端服务`)
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  const findings = lint(found.skills, { budget: 1200 })
+  assert.equal(findings.some((f) => f.rule === "near-duplicate-description"), false)
+})
+
+test("lint: 相同描述只保留字典序最靠前的 15 对", () => {
+  const project = tmpdir()
+  const text = "Generate release notes from merged pull requests and link them in the changelog"
+  for (let i = 0; i < 20; i++) {
+    skill(path.join(project, ".opencode", "skills"), `rel-${String(i).padStart(2, "0")}`, `description: ${text}`)
+  }
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  const near = lint(found.skills, { budget: 100000 }).filter((f) => f.rule === "near-duplicate-description")
+  assert.equal(near.length, 15)
+  assert.match(near[0].message, /rel-00/)
+  assert.match(near[0].message, /rel-01/)
+})
+
+test("lint: 空白正文不算重复内容", () => {
+  const project = tmpdir()
+  const root = path.join(project, ".opencode", "skills")
+  write(path.join(root, "blank-a", "SKILL.md"), "---\ndescription: alpha unique catalog\n---\n")
+  write(path.join(root, "blank-b", "SKILL.md"), "---\ndescription: beta unique ledger\n---\n\n")
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  const findings = lint(found.skills, { budget: 1200 })
+  assert.equal(findings.some((f) => f.rule === "duplicate-content"), false)
+  assert.equal(findings.filter((f) => f.rule === "empty-body").length, 2)
+})
+
+test("discovery: 资源目录里的示例 SKILL.md 不是另一条 skill，分组目录仍会往下扫", () => {
+  const project = tmpdir()
+  const root = path.join(project, ".opencode", "skills")
+  skill(root, "parent", "description: the parent skill")
+  write(
+    path.join(root, "parent", "references", "SKILL.md"),
+    "---\ndescription: this is only an example\n---\nexample\n",
+  )
+  write(
+    path.join(root, "parent", "references", "demo", "SKILL.md"),
+    "---\ndescription: nested example\n---\nexample\n",
+  )
+  skill(path.join(root, "parent"), "child", "description: a nested real skill")
+  skill(path.join(root, "pack"), "references", "description: a skill whose id is references")
+
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  assert.deepEqual(found.skills.map((s) => s.id).sort(), ["child", "parent", "references"])
+})
+
+test("discovery: 同 ID 同优先级时路径字典序小的生效", () => {
+  const project = tmpdir()
+  const root = path.join(project, ".opencode", "skills")
+  skill(path.join(root, "b"), "same", "description: from b")
+  skill(path.join(root, "a"), "same", "description: from a")
+  write(path.join(root, "same.md"), "---\ndescription: flat same\n---\nflat body\n")
+
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  const winner = resolveWinners(found.skills).get("same")
+  assert.equal(winner.form, "dir")
+  assert.equal(winner.description, "from a")
+})
+
+test("discovery: SKILL.md 的大小写只在不区分大小写的系统上算数", () => {
+  assert.equal(isSkillMarkdownName("SKILL.md", "linux"), true)
+  assert.equal(isSkillMarkdownName("skill.md", "linux"), false)
+  assert.equal(isSkillMarkdownName("skill.md", "win32"), true)
+  assert.equal(isSkillMarkdownName("Skill.MD", "darwin"), true)
+
+  const project = tmpdir()
+  write(
+    path.join(project, ".opencode", "skills", "cased", "skill.md"),
+    "---\ndescription: cased skill\n---\nbody\n",
+  )
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  const seen = found.skills.some((s) => s.id === "cased")
+  assert.equal(seen, process.platform !== "linux")
+})
+
+test("refs: 带标题的链接、反斜杠和代码块", () => {
+  const body = [
+    'See [policy](references/policy.md "the policy") and `references\\note.md`.',
+    "```",
+    "example `references/skip.md`",
+    "```",
+    "Run `scripts/ok.sh`.",
+  ].join("\n")
+  assert.deepEqual(localSkillReferences(body).sort(), ["references/note.md", "references/policy.md", "scripts/ok.sh"])
+  assert.equal(extractReferences(body).some((ref) => ref.includes("skip.md")), false)
+  assert.equal(referenceInsideSkill(path.join("skills", "refs"), "references/guide.md"), true)
+  assert.equal(referenceInsideSkill(path.join("skills", "refs"), "references/../../outside.md"), false)
+})
+
+test("lint: 反斜杠引用和越界引用", () => {
+  const project = tmpdir()
+  const skillDir = path.join(project, ".opencode", "skills", "refs")
+  write(path.join(project, "outside.md"), "secret")
+  write(path.join(skillDir, "scripts", "ok.sh"), "echo ok")
+  write(
+    path.join(skillDir, "SKILL.md"),
+    [
+      "---",
+      "description: checks references",
+      "---",
+      'Read [policy](references/missing.md "title") and `references\\also-missing.md`.',
+      "Run `scripts/ok.sh`.",
+      "Leak `references/../../../outside.md`.",
+    ].join("\n"),
+  )
+
+  const found = scanAll(discoverSourcesIsolated({ cwd: project, home: tmpdir() }))
+  const findings = lint(found.skills, { budget: 1200 })
+  const broken = findings.find((f) => f.rule === "broken-reference")
+  assert.ok(broken)
+  assert.match(broken.message, /references\/missing\.md/)
+  assert.match(broken.message, /references\/also-missing\.md/)
+  assert.equal(broken.message.includes("scripts/ok.sh"), false)
+  const outside = findings.find((f) => f.rule === "reference-outside-skill")
+  assert.ok(outside)
+  assert.match(outside.message, /outside\.md/)
+})
+
+test("route: 只留下任务对得上的 skill", () => {
+  const skills = [
+    fakeSkill("rollout", "prepare kubernetes rollout manifests for the staging cluster"),
+    fakeSkill("ledger", "audit postgres migration locks before rewriting the payments ledger"),
+    fakeSkill("hidden-one", "prepare kubernetes rollout manifests too", 30),
+  ]
+  skills[2].advertised = false
+  skills[2].hidden = true
+
+  const routed = routeSkills(skills, "prepare the kubernetes rollout for staging")
+  assert.equal(routed.decided, true)
+  assert.deepEqual(routed.keep.map((item) => item.id), ["rollout"])
+  assert.deepEqual(routed.isolate.map((item) => item.id), ["ledger"])
+  assert.equal(routed.saved, 40)
+  assert.equal(routed.keep.some((item) => item.id === "hidden-one"), false)
+
+  const quiet = routeSkills(skills, "hi")
+  assert.equal(quiet.decided, false)
+  assert.equal(quiet.isolate.length, 0)
+
+  const none = routeSkills(skills, "refactor the login screen")
+  assert.equal(none.decided, true)
+  assert.equal(none.reason, "no-overlap")
+  assert.equal(none.keep.length, 0)
+  assert.equal(none.isolate.length, 2)
+})
+
+test("route: 点名和预算，以及后续请求复用决定", () => {
+  const skills = [
+    fakeSkill("rollout", "prepare kubernetes rollout manifests for the staging cluster", 50),
+    fakeSkill("pdf", "unrelated catalog notes about binding", 80),
+  ]
+  const named = routeSkills(skills, "@pdf check the binding")
+  assert.ok(named.keep.some((item) => item.id === "pdf" && item.mentioned))
+
+  const crowded = []
+  for (let i = 0; i < 40; i++) crowded.push(fakeSkill(`note-${i}`, `project notes number ${i} for the archive`))
+  crowded.push(fakeSkill("rollout", "prepare kubernetes rollout manifests for the staging cluster"))
+  const picked = routeSkills(crowded, "prepare kubernetes rollout manifests")
+  assert.deepEqual(picked.keep.map((item) => item.id), ["rollout"])
+
+  const gate = createSkillGate()
+  const first = gate.observe("s1", skills, "prepare the kubernetes rollout for staging")
+  assert.equal(first.keep[0].id, "rollout")
+  const held = gate.observe("s1", skills, "ok")
+  assert.equal(held.decided, false)
+  assert.equal(held.isolate.length, 0)
+  assert.equal(held.keep.length, 2)
+  const shifted = gate.observe("s1", skills, "@pdf check the binding")
+  assert.ok(shifted.keep.some((item) => item.id === "pdf"))
+  assert.equal(shifted.isolate.some((item) => item.id === "rollout"), true)
+
+  const live = [
+    { id: "rollout", name: "rollout", autoinvoke: true },
+    { id: "pdf", name: "pdf", autoinvoke: true },
+    { id: "secret", name: "secret", autoinvoke: false },
+  ]
+  const editor = {
+    list: () => live,
+    update(id, fn) {
+      fn(live.find((item) => item.id === id))
+    },
+  }
+  const muted = new Set()
+  applySkillGate(editor, first, muted)
+  assert.equal(live.find((item) => item.id === "pdf").autoinvoke, false)
+  assert.equal(live.find((item) => item.id === "secret").autoinvoke, false)
+  applySkillGate(editor, shifted, muted)
+  assert.equal(live.find((item) => item.id === "pdf").autoinvoke, true)
+  assert.equal(live.find((item) => item.id === "rollout").autoinvoke, false)
+  assert.equal(live.find((item) => item.id === "secret").autoinvoke, false)
+  applySkillGate(editor, held, muted)
+  assert.equal(live.find((item) => item.id === "rollout").autoinvoke, true)
+  assert.equal(live.find((item) => item.id === "secret").autoinvoke, false)
+
+  const changed = [
+    { ...skills[0], description: "unrelated catalog notes about binding" },
+    skills[1],
+  ]
+  const task = "prepare kubernetes manifests for staging"
+  assert.equal(gate.observe("s1", skills, task).keep.some((item) => item.id === "rollout"), true)
+  const updated = gate.observe("s1", changed, task)
+  assert.equal(updated.keep.some((item) => item.id === "rollout"), false)
+})
+
+test("route: 从 available_skills 里摘掉隔离项，已加载的正文留下", () => {
+  const text = [
+    '<skill_content name="pdf">already loaded</skill_content>',
+    "<available_skills>",
+    "  <skill>",
+    "    <name>rollout</name>",
+    "    <description>prepare kubernetes rollout</description>",
+    "  </skill>",
+    "  <skill>",
+    "    <name>pdf</name>",
+    "    <description>fill pdf forms</description>",
+    "  </skill>",
+    "</available_skills>",
+  ].join("\n")
+  const stripped = stripAvailableSkills(text, [{ id: "pdf", name: "pdf" }])
+  assert.match(stripped, /already loaded/)
+  assert.match(stripped, /<name>rollout<\/name>/)
+  assert.equal(stripped.includes("<name>pdf</name>"), false)
+
+  const messages = [
+    { role: "user", content: "prepare the kubernetes rollout" },
+    { role: "assistant", parts: [{ text: "<available_skills><skill><name>pdf</name><description>x</description></skill></available_skills>" }] },
+  ]
+  assert.equal(lastUserText(messages), "prepare the kubernetes rollout")
+  stripMessageSkills(messages[1], [{ id: "pdf" }])
+  assert.equal(messages[1].parts[0].text.includes("<name>pdf</name>"), false)
+})
+
+function expectedNearDuplicates(described) {
+  const groups = []
+  const bySig = new Map()
+  for (const skill of described) {
+    const tokens = distinctiveTokenSet(skill.description)
+    if (tokens.size < 3) continue
+    const signature = [...tokens].sort().join("\u0001")
+    let group = bySig.get(signature)
+    if (!group) {
+      group = { tokens, members: [] }
+      bySig.set(signature, group)
+      groups.push(group)
+    }
+    group.members.push({ id: skill.id, tokens })
+  }
+  for (const group of groups) group.members.sort((a, b) => a.id.localeCompare(b.id))
+
+  const best = []
+  const better = (x, y) => {
+    if (x.score !== y.score) return x.score > y.score
+    const byA = x.a.localeCompare(y.a)
+    if (byA !== 0) return byA < 0
+    return x.b.localeCompare(y.b) < 0
+  }
+  const consider = (score, a, b, terms) => {
+    const item = { score, a, b, terms }
+    if (best.length < 15) {
+      best.push(item)
+      return
+    }
+    let worst = 0
+    for (let k = 1; k < best.length; k++) if (better(best[worst], best[k])) worst = k
+    if (better(item, best[worst])) best[worst] = item
+  }
+
+  for (const group of groups) {
+    if (group.members.length < 2) continue
+    let emitted = 0
+    for (let i = 0; i < group.members.length && emitted < 15; i++) {
+      for (let j = i + 1; j < group.members.length && emitted < 15; j++) {
+        const terms = pairOverlap(group.members[i].tokens, group.members[i].tokens).terms.join(", ")
+        consider(1, group.members[i].id, group.members[j].id, terms)
+        emitted++
+      }
+    }
+  }
+
+  for (let i = 0; i < groups.length; i++) {
+    for (let j = i + 1; j < groups.length; j++) {
+      const left = groups[i]
+      const right = groups[j]
+      const overlap = pairOverlap(left.tokens, right.tokens)
+      if (overlap.shared < 3 || (overlap.jaccard < 0.72 && overlap.containment < 0.85)) continue
+      const score = overlap.jaccard > overlap.containment ? overlap.jaccard : overlap.containment
+      if (left.tokens.size === right.tokens.size) {
+        const pairs = []
+        for (const x of left.members.slice(0, 15)) {
+          for (const y of right.members.slice(0, 15)) pairs.push(x.id.localeCompare(y.id) <= 0 ? [x, y] : [y, x])
+        }
+        pairs.sort((p, q) => p[0].id.localeCompare(q[0].id) || p[1].id.localeCompare(q[1].id))
+        for (const [a, b] of pairs.slice(0, 15)) consider(score, a.id, b.id, pairOverlap(a.tokens, b.tokens).terms.join(", "))
+        continue
+      }
+      const small = left.tokens.size <= right.tokens.size ? left : right
+      const large = small === left ? right : left
+      let emitted = 0
+      for (const a of small.members) {
+        for (const b of large.members) {
+          consider(score, a.id, b.id, pairOverlap(a.tokens, large.tokens).terms.join(", "))
+          if (++emitted >= 15) break
+        }
+        if (emitted >= 15) break
+      }
+    }
+  }
+
+  best.sort((x, y) => y.score - x.score || x.a.localeCompare(y.a) || x.b.localeCompare(y.b))
+  return best
+}
+
+test("lint: 倒排计数和两两比较选出同一批近似", () => {
+  const batches = []
+  for (const seed of [1, 7, 19]) {
+    let state = seed
+    const next = () => {
+      state = (state * 1664525 + 1013904223) >>> 0
+      return state / 4294967296
+    }
+    const vocab = Array.from({ length: 24 }, (_, i) => `word${i}`)
+    const skills = []
+    for (let i = 0; i < 24; i++) {
+      const count = 4 + Math.floor(next() * 8)
+      const picked = new Set()
+      while (picked.size < count) picked.add(vocab[Math.floor(next() * vocab.length)])
+      skills.push(fakeSkill(`s${seed}-${String(i).padStart(2, "0")}`, [...picked].join(" ")))
+    }
+    const base = "prepare kubernetes rollout manifests for staging"
+    skills.push(fakeSkill(`s${seed}-short`, base))
+    skills.push(fakeSkill(`s${seed}-long`, `${base} then wait for healthy pods and extra checks`))
+    for (let i = 0; i < 6; i++) skills.push(fakeSkill(`s${seed}-same-${i}`, "generate release notes from merged pull requests"))
+    batches.push(skills)
+  }
+
+  const vocab = Array.from({ length: 30 }, (_, i) => `skew${String(i).padStart(2, "0")}`)
+  const skewed = []
+  for (let i = 0; i < 40; i++) {
+    const picked = []
+    for (let k = 0; k < 12; k++) picked.push(vocab[(i + k) % vocab.length])
+    skewed.push(fakeSkill(`skew-${String(i).padStart(2, "0")}`, picked.join(" ")))
+  }
+  batches.push(skewed)
+
+  for (const skills of batches) {
+    const findings = lint(skills, { budget: 100000 }).filter((finding) => finding.rule === "near-duplicate-description")
+    const expected = expectedNearDuplicates(skills)
+    assert.equal(findings.length, expected.length)
+    for (let i = 0; i < expected.length; i++) {
+      const score = (expected[i].score * 100).toFixed(0)
+      const head = `"${expected[i].a}" and "${expected[i].b}" overlap ${score}% on ${expected[i].terms}`
+      assert.equal(findings[i].message.startsWith(head), true, findings[i].message)
+    }
+  }
+})
+
+test("plan: 重复度和两两比较一致", () => {
+  const skills = [
+    fakeSkill("rollout-a", "prepare kubernetes rollout manifests for the staging cluster"),
+    fakeSkill("rollout-b", "prepare kubernetes rollout manifests for the staging cluster"),
+    fakeSkill("ledger", "audit postgres migration locks before rewriting the payments ledger schema"),
+    fakeSkill("partial-a", "alpha beta gamma delta epsilon zeta"),
+    fakeSkill("partial-b", "alpha beta gamma delta kappa lambda"),
+    fakeSkill("tiny", "kubernetes rollout"),
+    fakeSkill("empty-words", "a an the"),
+  ]
+  const plan = planBudget({ cwd: "/tmp", budget: 5000, skills }, { budget: 1 })
+  assert.equal(plan.recommended.hides.length, skills.length)
+  const sets = new Map(skills.map((skill) => [skill.id, distinctiveTokenSet(skill.description)]))
+  const found = new Map(plan.recommended.hides.map((item) => [item.id, item.redundancy]))
+  for (const [id, mine] of sets) {
+    let expected = 0.35
+    if (mine && mine.size >= 3) {
+      expected = 0
+      for (const [other, tokens] of sets) {
+        if (other === id || !tokens?.size) continue
+        let shared = 0
+        for (const token of mine) if (tokens.has(token)) shared++
+        const covered = shared / mine.size
+        if (covered > expected) expected = covered
+      }
+    }
+    assert.equal(found.get(id), expected)
+  }
+})
+
+test("route: 整词点名，目录变了会重新打分", () => {
+  const skills = [
+    fakeSkill("binding", "bind pages into a booklet for the archive"),
+    fakeSkill("rollout", "prepare kubernetes rollout manifests for the staging cluster"),
+    { ...fakeSkill("cpp", "unrelated catalog notes about storage"), displayName: "c++-tools" },
+  ]
+
+  const named = routeSkills(skills, "the binding is loose")
+  assert.equal(named.keep.find((item) => item.id === "binding").mentioned, true)
+
+  const plural = routeSkills(skills, "bindings are loose")
+  const binding = [...plural.keep, ...plural.isolate].find((item) => item.id === "binding")
+  assert.equal(binding.mentioned, false)
+
+  const plus = routeSkills(skills, "use c++-tools today")
+  assert.equal(plus.keep.find((item) => item.id === "cpp").mentioned, true)
+
+  const quiet = routeSkills(skills, "ok")
+  assert.equal(quiet.decided, false)
+  assert.equal(quiet.isolate.length, 0)
+  assert.equal(quiet.keep.length, 3)
+
+  const catalog = [
+    fakeSkill("alpha", "prepare kubernetes rollout manifests for the staging cluster"),
+    fakeSkill("beta", "audit postgres migration locks before rewriting the payments ledger"),
+  ]
+  const first = routeSkills(catalog, "prepare the kubernetes rollout for staging")
+  assert.deepEqual(first.keep.map((item) => item.id), ["alpha"])
+  const again = routeSkills(catalog, "prepare the kubernetes rollout for staging")
+  assert.deepEqual(again, first)
+
+  catalog[0] = {
+    ...catalog[0],
+    description: "audit postgres migration locks before rewriting the payments ledger",
+  }
+  const shifted = routeSkills(catalog, "prepare the kubernetes rollout for staging")
+  assert.equal(shifted.keep.some((item) => item.id === "alpha"), false)
+})
+
+function releaseNotes(count) {
+  const skills = []
+  for (let i = 0; i < count; i++) skills.push(fakeSkill(`note-${i}`, "write release notes from merged pull requests"))
+  return skills
+}
+
+test("route: 自动上限按特征词个数封顶，共享词最多留 8 个", () => {
+  const skills = []
+  for (let i = 0; i < 6; i++) skills.push(fakeSkill(`roll-${i}`, "prepare kubernetes rollout manifests for the staging cluster"))
+  for (let i = 0; i < 34; i++) skills.push(fakeSkill(`pad-${i}`, `unrelated ledger payment migration topic${i} schema rewrite`))
+
+  const open = routeSkills(skills, "kubernetes rollout manifests")
+  assert.equal(open.limit.mode, "off")
+  assert.equal(open.keep.length, 6)
+
+  const routed = routeSkills(skills, "kubernetes rollout manifests", { maxSkills: "auto" })
+  assert.equal(routed.limit.basis, "specific-terms")
+  assert.equal(routed.limit.specific, 3)
+  assert.equal(routed.limit.cap, 3)
+  assert.deepEqual(routed.keep.map((item) => item.id), ["roll-0", "roll-1", "roll-2"])
+  assert.equal(routed.limit.ask, true)
+  assert.equal(routed.limit.pending, false)
+  assert.match(formatLimitQuestion(routed, "en"), /Kept 3/)
+  assert.match(formatLimitQuestion(routed, "zh"), /留下 3 个/)
+
+  const broad = releaseNotes(10)
+  const capped = routeSkills(broad, "write release notes from merged pull requests", { maxSkills: "auto" })
+  assert.equal(capped.limit.basis, "strongest")
+  assert.equal(capped.limit.cap, AUTO_SKILL_CAP)
+  assert.deepEqual(
+    capped.keep.map((item) => item.id),
+    ["note-0", "note-1", "note-2", "note-3", "note-4", "note-5", "note-6", "note-7"],
+  )
+  assert.match(formatLimitQuestion(capped, "en"), /strongest/)
+
+  const manual = routeSkills(broad, "write release notes from merged pull requests", { maxSkills: 2 })
+  assert.equal(manual.limit.mode, "manual")
+  assert.equal(manual.limit.ask, false)
+  assert.deepEqual(manual.keep.map((item) => item.id), ["note-0", "note-1"])
+
+  const named = routeSkills(broad, "@note-9 write release notes from merged pull requests", { maxSkills: 2 })
+  assert.deepEqual(named.keep.map((item) => item.id).sort(), ["note-0", "note-9"])
+
+  const waiting = routeSkills(broad, "write release notes from merged pull requests", { maxSkills: "ask" })
+  assert.equal(waiting.limit.pending, true)
+  assert.equal(waiting.keep.length, 10)
+  assert.equal(waiting.limit.cap, AUTO_SKILL_CAP)
+})
+
+test("route: 只含数字或 all 的下一条回答上一次的上限", () => {
+  assert.deepEqual(parseLimitReply("4"), { mode: "manual", cap: 4 })
+  assert.deepEqual(parseLimitReply("全部"), { mode: "off" })
+  assert.equal(parseLimitReply("keep 4"), null)
+  assert.equal(parseLimitReply("all of them please"), null)
+
+  const skills = releaseNotes(10)
+  const task = "write release notes from merged pull requests"
+  const gate = createSkillGate()
+  const first = gate.observe("s", skills, task, { maxSkills: "auto" })
+  assert.equal(first.keep.length, 8)
+  const four = gate.observe("s", skills, "4")
+  assert.equal(four.limit.settled, true)
+  assert.equal(four.limit.ask, false)
+  assert.equal(four.keep.length, 4)
+  assert.equal(four.task, task)
+
+  const again = gate.observe("s", skills, task, { maxSkills: "auto" })
+  assert.equal(again.limit.ask, true)
+  const opened = gate.observe("s", skills, "all")
+  assert.equal(opened.keep.length, 10)
+  assert.equal(opened.limit.mode, "off")
+
+  const fresh = createSkillGate()
+  const bare = fresh.observe("s", skills, "4", { maxSkills: "auto" })
+  assert.equal(bare.decided, false)
+  assert.equal(bare.keep.length, 10)
+})
+
+test("lint: 数字 maxSkills 替换 60/100 的条数阈值", () => {
+  const skills = [fakeSkill("a", "alpha skill one"), fakeSkill("b", "beta skill two"), fakeSkill("c", "gamma skill three")]
+  const warn = lint(skills, { budget: 100000, maxSkills: 2 }).find((finding) => finding.rule === "too-many-skills")
+  assert.equal(warn.severity, "warn")
+  assert.match(warn.message, /≤ 2/)
+  const error = lint(skills, { budget: 100000, maxSkills: 1 }).find((finding) => finding.rule === "too-many-skills")
+  assert.equal(error.severity, "error")
+  const quiet = lint(skills, { budget: 100000 })
+  assert.equal(quiet.some((finding) => finding.rule === "too-many-skills"), false)
+})
+
+test("route: @id 必须是完整名称，不能命中更长的 skill id", () => {
+  const skills = [
+    fakeSkill("deploy", "Deploy services to production safely."),
+    fakeSkill("deploy-preview", "Preview deployments before release."),
+  ]
+  const route = routeSkills(skills, "please use @deploy-preview")
+  assert.deepEqual(route.keep.map((item) => item.id), ["deploy-preview"])
+  assert.deepEqual(route.isolate.map((item) => item.id), ["deploy"])
+})
+
+test("CLI: route --task 只留下对得上的 skill", async () => {
+  const project = tmpdir()
+  fs.mkdirSync(path.join(project, ".git"))
+  skill(path.join(project, ".opencode", "skills"), "rollout", "description: prepare kubernetes rollout manifests for the staging cluster")
+  skill(path.join(project, ".opencode", "skills"), "ledger", "description: audit postgres migration locks before rewriting the payments ledger")
+  const result = await runCli([
+    "route",
+    "--root",
+    project,
+    "--no-global",
+    "--task",
+    "prepare the kubernetes rollout for staging",
+    "--json",
+    "--lang",
+    "en",
+  ])
+  assert.equal(result.exitCode, 0, result.output)
+  const parsed = JSON.parse(result.output)
+  assert.equal(parsed.decided, true)
+  assert.deepEqual(parsed.keep.map((item) => item.id), ["rollout"])
+  assert.deepEqual(parsed.isolate.map((item) => item.id), ["ledger"])
+
+  const missing = await runCli(["route", "--root", project, "--no-global"])
+  assert.equal(missing.exitCode, 2)
+
+  const capped = await runCli([
+    "route",
+    "--root",
+    project,
+    "--no-global",
+    "--task",
+    "prepare the kubernetes rollout for staging",
+    "--max-skills",
+    "1",
+    "--json",
+    "--no-ask",
+  ])
+  assert.equal(capped.exitCode, 0, capped.output)
+  const cappedParsed = JSON.parse(capped.output)
+  assert.equal(cappedParsed.limit.mode, "manual")
+  assert.equal(cappedParsed.limit.ask, false)
+  assert.deepEqual(cappedParsed.keep.map((item) => item.id), ["rollout"])
+
+  const invalid = await runCli([
+    "route",
+    "--root",
+    project,
+    "--no-global",
+    "--task",
+    "prepare the kubernetes rollout for staging",
+    "--max-skills",
+    "lots",
+  ])
+  assert.equal(invalid.exitCode, 2)
 })
 
 // ---------------------------------------------------------------- bug fixes

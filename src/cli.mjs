@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import readline from "node:readline"
 import { discoverSources, scanAll } from "./discover.mjs"
 import { resolveWinners, SEVERITY_ORDER } from "./lint.mjs"
 import { updateCatalogs, LOCK_NAME } from "./catalog.mjs"
@@ -13,6 +14,7 @@ import { installDsh, uninstallDsh } from "./dsh.mjs"
 import { installKimi, uninstallKimi } from "./kimi.mjs"
 
 import { planBudget } from "./plan.mjs"
+import { routeSkills, formatRoute, normalizeMaxSkills, parseLimitReply } from "./route.mjs"
 import {
   checkForUpdate,
   resolveMode,
@@ -86,12 +88,15 @@ function parseArgs(argv) {
     updateCheck: true,
     descTarget: 160,
     steps: 100,
+    task: null,
+    maxSkills: null,
+    noAsk: false,
     help: false,
     version: false,
   }
 
   const args = [...argv]
-  const commands = new Set(["check", "scan", "plan", "update", "fix", "install", "uninstall", "upgrade", "mcp", "help"])
+  const commands = new Set(["check", "scan", "plan", "route", "update", "fix", "install", "uninstall", "upgrade", "mcp", "help"])
   if (args[0] && commands.has(args[0])) {
     options.command = args.shift()
   }
@@ -116,6 +121,15 @@ function parseArgs(argv) {
         break
       case "--steps":
         options.steps = Number(args[++i])
+        break
+      case "--task":
+        options.task = args[++i] ?? ""
+        break
+      case "--max-skills":
+        options.maxSkills = args[++i] ?? ""
+        break
+      case "--no-ask":
+        options.noAsk = true
         break
       case "--strict":
         options.strict = true
@@ -588,6 +602,43 @@ async function maybeNotifyUpdate({ options, config, t }) {
   if (mode === "open") openReleasePage({ url: update.url })
 }
 
+function askLine(prompt) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
+    rl.question(prompt, (answer) => {
+      rl.close()
+      resolve(answer)
+    })
+  })
+}
+
+function acceptCap(route) {
+  if (!route?.limit) return route
+  return { ...route, limit: { ...route.limit, ask: false, pending: false, settled: true } }
+}
+
+/** 终端上，裁过或正在等回复时问一句。空回车接受建议。JSON、CI、管道和 --no-ask 不问。 */
+async function confirmSkillCap(route, skills, task, budget, options, t) {
+  if (!route?.limit?.ask || options.json || options.noAsk || !process.stdout.isTTY || process.env.CI) return route
+  const answer = await askLine(
+    t("route.prompt", {
+      matched: route.limit.matched,
+      cap: route.limit.cap,
+      terms: route.limit.terms.length ? route.limit.terms.join(", ") : "—",
+    }),
+  )
+  const reply = parseLimitReply(answer)
+  if (String(answer ?? "").trim() === "") {
+    if (route.limit.mode === "ask") {
+      return acceptCap(routeSkills(skills, task, { budget, maxSkills: route.limit.cap }))
+    }
+    return acceptCap(route)
+  }
+  if (!reply) return route
+  if (reply.mode === "off") return acceptCap(routeSkills(skills, task, { budget, maxSkills: "off" }))
+  return acceptCap(routeSkills(skills, task, { budget, maxSkills: reply.cap }))
+}
+
 export async function main(argv) {
   const options = parseArgs(argv)
 
@@ -794,6 +845,34 @@ export async function main(argv) {
         console.log(green(t("upgrade.upToDate")))
       }
     }
+    return
+  }
+
+  if (options.command === "route") {
+    if (!options.task || !options.task.trim()) {
+      console.error("route needs --task <text>")
+      process.exitCode = 2
+      return
+    }
+    if (options.maxSkills != null && normalizeMaxSkills(options.maxSkills).mode === "invalid") {
+      console.error("invalid --max-skills (use auto, ask, off, or a number 1-999)")
+      process.exitCode = 2
+      return
+    }
+    const audit = auditSkills({
+      cwd,
+      includeGlobal: options.global,
+      lang,
+      configPath: options.config,
+      budget: options.budget,
+      staleDays: options.staleDays,
+      extraDirs: options.extraDirs,
+    })
+    const maxSkills = options.maxSkills ?? audit.config.maxSkills ?? "auto"
+    let route = routeSkills(audit.skills, options.task, { budget: audit.budget, maxSkills })
+    route = await confirmSkillCap(route, audit.skills, options.task, audit.budget, options, t)
+    if (options.json) console.log(JSON.stringify(route, null, 2))
+    else console.log(formatRoute(route, lang))
     return
   }
 

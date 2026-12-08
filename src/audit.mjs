@@ -35,6 +35,7 @@ export function auditSkills({
     ...lint(discovered.skills, {
       budget: effectiveBudget,
       staleDays: effectiveStale,
+      maxSkills: Number.isInteger(config.maxSkills) ? config.maxSkills : null,
       ruleOverrides: config.rules,
       ignore: config.ignore,
       t,

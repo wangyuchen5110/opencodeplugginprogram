@@ -115,6 +115,16 @@ function isCjkUnit(code) {
   )
 }
 
+/** 能当路由特征的字。标点（。，、）不算，否则套话会被句号粘成假特征。 */
+function isCjkContent(code) {
+  return (
+    (code >= 0x3400 && code <= 0x9fff) ||
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff)
+  )
+}
+
 function isAsciiWord(code) {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
@@ -175,10 +185,23 @@ export function distinctiveTokenSet(text) {
   let prevCjk = ""
   for (let i = 0; i < str.length; i++) {
     const code = str.charCodeAt(i)
-    if (isCjkUnit(code)) {
+    if (isCjkContent(code)) {
+      // 二字套话整段吃掉。「技能」这类词以前会原样进特征集，因为只查了单字。
+      if (i + 1 < str.length && isCjkContent(str.charCodeAt(i + 1)) && STOPWORDS.has(str.slice(i, i + 2))) {
+        prevCjk = ""
+        i += 1
+        continue
+      }
       const ch = str[i]
-      if (prevCjk && !STOPWORDS.has(prevCjk) && !STOPWORDS.has(ch)) set.add(prevCjk + ch)
-      prevCjk = STOPWORDS.has(ch) ? "" : ch
+      if (STOPWORDS.has(ch)) {
+        prevCjk = ""
+        continue
+      }
+      if (prevCjk) {
+        const bigram = prevCjk + ch
+        if (!STOPWORDS.has(bigram)) set.add(bigram)
+      }
+      prevCjk = ch
       continue
     }
     prevCjk = ""

@@ -20,7 +20,6 @@
 <p align="center">
   <img src="https://img.shields.io/badge/runs%20locally-100%25-3fb950?style=for-the-badge" alt="runs locally">
   <img src="https://img.shields.io/badge/telemetry-none-3fb950?style=for-the-badge" alt="no telemetry">
-  <img src="https://img.shields.io/badge/user%20data-never%20read-3fb950?style=for-the-badge" alt="user data is never read">
   <img src="https://img.shields.io/badge/node-%E2%89%A520-3fb950?style=for-the-badge" alt="Node ≥ 20">
   <a href="LICENSE"><img src="https://img.shields.io/npm/l/opencode-skills-doctor?style=for-the-badge" alt="MIT license"></a>
 </p>
@@ -61,8 +60,8 @@ One command. Runs 100% locally. No account, no telemetry, nothing leaves your ma
 
 | | |
 |---|---|
-| **Reads** | only skill definitions (`SKILL.md` plus the `references/`, `scripts/`, `assets/` files they point at), agent config (`opencode.json(c)`, `.skills-doctor.json`, DSH patch, MCP configs) and the lockfile |
-| **Never reads** | conversation history, session transcripts, source code, documents, credentials, API keys or environment secrets |
+| **Reads** | skill definitions, agent config and the lockfile; the plugin also inspects the current user request in memory to route skills. A follow-up that is only a number, `all` or `全部` is the answer to the previous skill-count question |
+| **Does not scan** | source code, documents, credentials, API keys or environment secrets; the plugin may inspect session messages to identify the latest user request |
 | **Uploads** | nothing: there is no server component and no remote endpoint besides the two optional calls below |
 | **Network** | only when you ask for it. `update` fetches the HTTP catalogs **you** configure; `upgrade` / the daily update check reads the npm registry for the latest version number (cached 24 h — disable with `"checkUpdates": "off"`, `SKILLS_DOCTOR_UPDATE_CHECK=0` or `--no-update-check`) |
 | **Writes** | only what you asked for: `.skills-doctor-archive/`, `.skills-doctor.json`, the lockfile, and the plugin/MCP/skill entries created by `install` |
@@ -168,6 +167,7 @@ Outputs: `exit-code`, `error-count`, `warning-count`, `advertised-tokens`.
 |---|---|
 | `check` | audit sources, conflicts, budget and broken references (default) |
 | `plan` | savings from keeping the first sentence, then hiding redundant skills first, projected over N steps |
+| `route` | keep the skills this request needs, capped at one per specific term (at most 8) unless you set `--max-skills` |
 | `scan` | every skill with its source, precedence and cost |
 | `fix` | archive shadowed definitions (reversible) or hide low-frequency skills |
 | `update` | sync skills from HTTP catalogs, verify hashes, detect drift |
@@ -201,7 +201,7 @@ All commands accept `--json`, `--lang en|zh`, `--budget`, `--root` and `--no-glo
 ## Development
 
 ```powershell
-npm test          # 73 tests (node test/doctor.test.mjs)
+npm test          # 90 tests (node test/doctor.test.mjs)
 npm run bench     # lint timing for 100/500/1000 skills
 ```
 

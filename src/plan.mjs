@@ -1,5 +1,5 @@
 import { advertisedStepTokens, distinctiveTokenSet } from "./parse.mjs"
-import { resolveWinners } from "./lint.mjs"
+import { compareId, resolveWinners } from "./lint.mjs"
 
 export const DEFAULT_DESC_TARGET = 160
 export const DEFAULT_STEPS = 100
@@ -135,19 +135,66 @@ export function trimDescription(text, limit = DEFAULT_DESC_TARGET) {
   return retainCjkTail(value, out, limit)
 }
 
-/** 这条描述有多少已经被别的 skill 说过。1 = 触发词是别人的子集，0 = 完全独特。 */
-function redundancyOf(id, sets) {
-  const mine = sets.get(id)
-  if (!mine || mine.size < 3) return 0.35
-  let best = 0
-  for (const [other, tokens] of sets) {
-    if (other === id || !tokens?.size) continue
-    let shared = 0
-    for (const token of mine) if (tokens.has(token)) shared++
-    const covered = shared / mine.size
-    if (covered > best) best = covered
+/**
+ * 每条描述被别的 skill 覆盖的最大比例。1 = 触发词是别人的子集，0 = 完全独特。
+ * 不足 3 个触发词时固定 0.35，和以前逐条比较的口径一样。
+ * 倒排只碰到真正共享词的对手；触发词完全相同的直接记 1，不再两两扫描。
+ */
+function redundancyScores(tokenSets) {
+  const entries = []
+  for (const [id, tokens] of tokenSets) entries.push({ id, tokens })
+  const count = entries.length
+  const postings = new Map()
+  const signatureAt = new Array(count)
+  const signatureCount = new Map()
+
+  for (let i = 0; i < count; i++) {
+    const tokens = entries[i].tokens
+    if (!tokens || tokens.size === 0) continue
+    for (const token of tokens) {
+      let bucket = postings.get(token)
+      if (!bucket) postings.set(token, (bucket = []))
+      bucket.push(i)
+    }
+    if (tokens.size < 3) continue
+    const signature = [...tokens].sort().join("\u0001")
+    signatureAt[i] = signature
+    signatureCount.set(signature, (signatureCount.get(signature) ?? 0) + 1)
   }
-  return best
+
+  const scores = new Map()
+  const shared = new Uint32Array(count)
+  const touched = []
+  for (let i = 0; i < count; i++) {
+    const tokens = entries[i].tokens
+    if (!tokens || tokens.size < 3) {
+      scores.set(entries[i].id, 0.35)
+      continue
+    }
+    if (signatureCount.get(signatureAt[i]) > 1) {
+      scores.set(entries[i].id, 1)
+      continue
+    }
+    touched.length = 0
+    for (const token of tokens) {
+      const bucket = postings.get(token)
+      for (let k = 0; k < bucket.length; k++) {
+        const j = bucket[k]
+        if (j === i) continue
+        if (shared[j] === 0) touched.push(j)
+        shared[j]++
+      }
+    }
+    let best = 0
+    const size = tokens.size
+    for (let k = 0; k < touched.length; k++) {
+      const covered = shared[touched[k]] / size
+      if (covered > best) best = covered
+      shared[touched[k]] = 0
+    }
+    scores.set(entries[i].id, best)
+  }
+  return scores
 }
 
 /**
@@ -157,7 +204,7 @@ function redundancyOf(id, sets) {
 function pickPreserving(items, gap) {
   if (gap <= 0) return { count: 0, savings: 0, items: [], enough: true }
   const score = (item) => item.tokens * (0.15 + 0.85 * item.redundancy)
-  const sorted = [...items].sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id))
+  const sorted = [...items].sort((a, b) => score(b) - score(a) || compareId(a.id, b.id))
   const picked = []
   let savings = 0
   for (const item of sorted) {
@@ -208,17 +255,18 @@ export function planBudget(
       preview,
     })
   }
-  trims.sort((a, b) => b.saving - a.saving || a.id.localeCompare(b.id))
+  trims.sort((a, b) => b.saving - a.saving || compareId(a.id, b.id))
   const trimSavings = trims.reduce((sum, item) => sum + item.saving, 0)
 
   const tokenSets = new Map(advertised.map((skill) => [skill.id, distinctiveTokenSet(skill.description)]))
+  const redundancy = redundancyScores(tokenSets)
 
   // 2) 只隐藏（不精简）的方案。重复的先藏。
   const hideCandidates = advertised.map((skill) => ({
     id: skill.id,
     file: skill.file,
     tokens: costOf(skill),
-    redundancy: redundancyOf(skill.id, tokenSets),
+    redundancy: redundancy.get(skill.id),
   }))
   const hideOnly = pickPreserving(hideCandidates, gap)
 
@@ -228,7 +276,7 @@ export function planBudget(
     file: skill.file,
     tokens: trimMap.get(skill.id)?.cost ?? costOf(skill),
     originalTokens: costOf(skill),
-    redundancy: redundancyOf(skill.id, tokenSets),
+    redundancy: redundancy.get(skill.id),
   }))
   const postTrimTotal = afterTrim.reduce((sum, item) => sum + item.tokens, 0)
   const recommendedHides = pickPreserving(afterTrim, Math.max(0, postTrimTotal - target))

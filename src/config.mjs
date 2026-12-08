@@ -6,6 +6,8 @@ export const CONFIG_NAME = ".skills-doctor.json"
 function normalize(raw) {
   const config = {}
   if (Number.isFinite(raw?.budget) && raw.budget > 0) config.budget = raw.budget
+  if (raw?.maxSkills === "auto" || raw?.maxSkills === "ask" || raw?.maxSkills === "off") config.maxSkills = raw.maxSkills
+  else if (Number.isInteger(raw?.maxSkills) && raw.maxSkills > 0 && raw.maxSkills <= 999) config.maxSkills = raw.maxSkills
   if (Number.isFinite(raw?.staleDays) && raw.staleDays >= 0) config.staleDays = raw.staleDays
   if (typeof raw?.lang === "string") config.lang = raw.lang
   if (raw?.rules && typeof raw.rules === "object") {

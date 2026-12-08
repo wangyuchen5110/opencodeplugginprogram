@@ -21,7 +21,7 @@
 
 - 以调用者的权限**在本机**运行，无遥测。
 - 只有 `update`（HTTP catalog）和通过 `npx` 安装/运行时才会联网。
-- 读取 skill 文件与 frontmatter、`opencode.json(c)` / `opencode.jsonc`、`.skills-doctor.lock.json`；**不读取**模型凭据、API key 或对话内容。
+- 读取 skill 文件与 frontmatter、`opencode.json(c)` / `opencode.jsonc`、`.skills-doctor.lock.json`。插件会在内存里看当前这条用户请求，用来决定留下哪些 skill。只含一个数字、`all` 或 `全部` 的下一条，会当成上一次「留几个」的回答。**不读取**模型凭据或 API key。
 - 只在明确命令下写入：
   - `fix` —— 把被遮蔽的定义移入 `.skills-doctor-archive/`，`--hide` 会改 `metadata.opencode/autoinvoke`；
   - `update` —— 下载文件写入 skill 目录并更新 lock；
@@ -31,7 +31,7 @@
 
 - **数据不会离开你的机器。** 没有遥测、统计、账号或崩溃上报，也没有任何后端服务。
 - **默认不联网。** 只有两个例外：`update` 抓取你配置的 catalog URL；每日更新检查只从 npm registry 读取最新版本号（缓存 24h，可用 `"checkUpdates": "off"`、`SKILLS_DOCTOR_UPDATE_CHECK=0` 或 `--no-update-check` 关闭）。
-- **不读取用户数据。** 只读 skill 文件及其引用资源、agent 配置和自身 lockfile；不读对话历史、会话记录、源代码、文档、模型凭据或 API key，也不上传任何读到的内容。
+- **本地处理的内容。** 扫描 skill 文件及其引用资源、agent 配置和自身 lockfile；插件还会在内存中读取当前用户请求，并可能查看会话消息以定位最新请求。不扫描源代码、文档、模型凭据或 API key，也不上传这些内容。
 - **配置文件可能含密钥**（`opencode.json(c)`、MCP 配置）：只在本地解析以定位需要的条目，值不会被传输、打印或写进报告。
 - **报告留在本机。** 终端输出、JSON、PR 评论和对话通知含文件路径和 skill 描述，不含文件正文；可能暴露目录结构，分享前请自行检查。
 - `check`、`plan`、`scan`、`fix --dry-run`、`mcp` 完全离线，可在断网环境运行。

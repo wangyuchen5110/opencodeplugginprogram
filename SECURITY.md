@@ -21,7 +21,7 @@ Include the version, a reproduction, the impact, and a suggested fix if you have
 
 - Runs locally with the privileges of the invoking user. **No telemetry.**
 - Network access only for `update` (HTTP catalogs) and for `npx` when you install/run the package that way.
-- Reads skill files and frontmatter, `opencode.json(c)` / `opencode.jsonc`, and `.skills-doctor.lock.json`. It does **not** read model credentials, API keys, or conversation content.
+- Reads skill files and frontmatter, `opencode.json(c)` / `opencode.jsonc`, and `.skills-doctor.lock.json`. The plugin inspects the current user request in memory and may inspect session messages to find it. A follow-up that is only a number, `all` or `全部` is read as the answer to the previous skill-count question. It does **not** scan model credentials or API keys.
 - Writes only on explicit commands:
   - `fix` — moves shadowed definitions into `.skills-doctor-archive/`, optionally edits `metadata.opencode/autoinvoke` (`--hide`);
   - `update` — writes downloaded files into a skill directory and updates the lock;
